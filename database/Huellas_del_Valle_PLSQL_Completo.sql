@@ -677,17 +677,53 @@ FROM USUARIO u
 LEFT JOIN VETERINARIO v ON u.id_veterinario = v.id_veterinario;
 
 -- -----------------------------------------------------------------------------
--- SECCIÓN 5: LOS 10 PAQUETES CON LOS 15 CURSORES (PKG_01 A PKG_10 / CUR_01 A CUR_15)
+-- SECCIÓN 5: LOS 10 PAQUETES CON LOS 15 CURSORES EXPLÍCITOS (CUR_01 A CUR_15)
+-- Nota: Cada paquete declara cursores explícitos (CURSOR ... IS) procesados con
+-- OPEN / FETCH / CLOSE en PL/SQL, además de procedimientos SYS_REFCURSOR para Python.
 -- -----------------------------------------------------------------------------
 
--- PKG #1: pkg_inventario (Incluye CUR #1 y CUR #8)
+-- PKG #1: pkg_inventario (Incluye CUR #1 y CUR #2 explícitos + SYS_REFCURSOR Python)
 CREATE OR REPLACE PACKAGE pkg_inventario AS
     CURSOR cur_productos_bajo_stock IS
-        SELECT codigo_sku, nombre, stock_actual, stock_minimo FROM PRODUCTO WHERE stock_actual <= stock_minimo;
-    PROCEDURE prc_listar_catalogo_productos(p_cursor OUT SYS_REFCURSOR); -- CUR #8
+        SELECT id_producto, codigo_sku, nombre, stock_actual, stock_minimo
+        FROM PRODUCTO
+        WHERE stock_actual <= stock_minimo AND activo = 1; -- CUR #1 (Explícito)
+    CURSOR cur_productos_por_proveedor(p_id_prov IN NUMBER) IS
+        SELECT codigo_sku, nombre, precio_venta, stock_actual
+        FROM PRODUCTO
+        WHERE id_proveedor = p_id_prov AND activo = 1; -- CUR #2 (Explícito)
+    PROCEDURE prc_procesar_alerta_stock(p_total_alertas OUT NUMBER);
+    PROCEDURE prc_resumen_productos_proveedor(p_id_prov IN NUMBER, p_cantidad OUT NUMBER);
+    PROCEDURE prc_listar_catalogo_productos(p_cursor OUT SYS_REFCURSOR);
 END pkg_inventario;
 /
 CREATE OR REPLACE PACKAGE BODY pkg_inventario AS
+    PROCEDURE prc_procesar_alerta_stock(p_total_alertas OUT NUMBER) IS
+        v_reg cur_productos_bajo_stock%ROWTYPE;
+    BEGIN
+        p_total_alertas := 0;
+        OPEN cur_productos_bajo_stock;
+        LOOP
+            FETCH cur_productos_bajo_stock INTO v_reg;
+            EXIT WHEN cur_productos_bajo_stock%NOTFOUND;
+            p_total_alertas := p_total_alertas + 1;
+        END LOOP;
+        CLOSE cur_productos_bajo_stock;
+    END;
+
+    PROCEDURE prc_resumen_productos_proveedor(p_id_prov IN NUMBER, p_cantidad OUT NUMBER) IS
+        v_reg cur_productos_por_proveedor%ROWTYPE;
+    BEGIN
+        p_cantidad := 0;
+        OPEN cur_productos_por_proveedor(p_id_prov);
+        LOOP
+            FETCH cur_productos_por_proveedor INTO v_reg;
+            EXIT WHEN cur_productos_por_proveedor%NOTFOUND;
+            p_cantidad := p_cantidad + 1;
+        END LOOP;
+        CLOSE cur_productos_por_proveedor;
+    END;
+
     PROCEDURE prc_listar_catalogo_productos(p_cursor OUT SYS_REFCURSOR) IS
     BEGIN
         OPEN p_cursor FOR SELECT * FROM PRODUCTO WHERE activo = 1 ORDER BY nombre;
@@ -695,9 +731,15 @@ CREATE OR REPLACE PACKAGE BODY pkg_inventario AS
 END pkg_inventario;
 /
 
--- PKG #2: pkg_seguridad_usuarios
+-- PKG #2: pkg_seguridad_usuarios (Incluye CUR #3 y CUR #4 explícitos)
 CREATE OR REPLACE PACKAGE pkg_seguridad_usuarios AS
+    CURSOR cur_usuarios_inactivos IS
+        SELECT id_usuario, username, rol FROM USUARIO WHERE activo = 0; -- CUR #3 (Explícito)
+    CURSOR cur_usuarios_por_rol(p_rol IN VARCHAR2) IS
+        SELECT id_usuario, username FROM USUARIO WHERE rol = p_rol AND activo = 1; -- CUR #4 (Explícito)
     FUNCTION fn_login(p_user IN VARCHAR2, p_hash IN VARCHAR2) RETURN VARCHAR2;
+    PROCEDURE prc_auditar_usuarios_inactivos(p_total OUT NUMBER);
+    PROCEDURE prc_contar_usuarios_rol(p_rol IN VARCHAR2, p_total OUT NUMBER);
 END pkg_seguridad_usuarios;
 /
 CREATE OR REPLACE PACKAGE BODY pkg_seguridad_usuarios AS
@@ -705,15 +747,60 @@ CREATE OR REPLACE PACKAGE BODY pkg_seguridad_usuarios AS
     BEGIN
         RETURN fn_validar_credenciales(p_user, p_hash);
     END;
+
+    PROCEDURE prc_auditar_usuarios_inactivos(p_total OUT NUMBER) IS
+        v_reg cur_usuarios_inactivos%ROWTYPE;
+    BEGIN
+        p_total := 0;
+        OPEN cur_usuarios_inactivos;
+        LOOP
+            FETCH cur_usuarios_inactivos INTO v_reg;
+            EXIT WHEN cur_usuarios_inactivos%NOTFOUND;
+            p_total := p_total + 1;
+        END LOOP;
+        CLOSE cur_usuarios_inactivos;
+    END;
+
+    PROCEDURE prc_contar_usuarios_rol(p_rol IN VARCHAR2, p_total OUT NUMBER) IS
+        v_reg cur_usuarios_por_rol%ROWTYPE;
+    BEGIN
+        p_total := 0;
+        OPEN cur_usuarios_por_rol(p_rol);
+        LOOP
+            FETCH cur_usuarios_por_rol INTO v_reg;
+            EXIT WHEN cur_usuarios_por_rol%NOTFOUND;
+            p_total := p_total + 1;
+        END LOOP;
+        CLOSE cur_usuarios_por_rol;
+    END;
 END pkg_seguridad_usuarios;
 /
 
--- PKG #3: pkg_propietarios (Incluye CUR #2)
+-- PKG #3: pkg_propietarios (Incluye CUR #5 explícito + SYS_REFCURSOR Python)
 CREATE OR REPLACE PACKAGE pkg_propietarios AS
-    PROCEDURE prc_obtener_propietarios(p_cursor OUT SYS_REFCURSOR); -- CUR #2
+    CURSOR cur_propietarios_activos IS
+        SELECT id_propietario, cedula, nombre_completo, correo
+        FROM PROPIETARIO
+        WHERE activo = 1
+        ORDER BY nombre_completo; -- CUR #5 (Explícito)
+    PROCEDURE prc_contar_propietarios_activos(p_total OUT NUMBER);
+    PROCEDURE prc_obtener_propietarios(p_cursor OUT SYS_REFCURSOR);
 END pkg_propietarios;
 /
 CREATE OR REPLACE PACKAGE BODY pkg_propietarios AS
+    PROCEDURE prc_contar_propietarios_activos(p_total OUT NUMBER) IS
+        v_reg cur_propietarios_activos%ROWTYPE;
+    BEGIN
+        p_total := 0;
+        OPEN cur_propietarios_activos;
+        LOOP
+            FETCH cur_propietarios_activos INTO v_reg;
+            EXIT WHEN cur_propietarios_activos%NOTFOUND;
+            p_total := p_total + 1;
+        END LOOP;
+        CLOSE cur_propietarios_activos;
+    END;
+
     PROCEDURE prc_obtener_propietarios(p_cursor OUT SYS_REFCURSOR) IS
     BEGIN
         OPEN p_cursor FOR SELECT * FROM PROPIETARIO WHERE activo = 1 ORDER BY nombre_completo;
@@ -721,12 +808,44 @@ CREATE OR REPLACE PACKAGE BODY pkg_propietarios AS
 END pkg_propietarios;
 /
 
--- PKG #4: pkg_catalogo_especies (Incluye CUR #11)
+-- PKG #4: pkg_catalogo_especies (Incluye CUR #6 y CUR #7 explícitos + SYS_REFCURSOR Python)
 CREATE OR REPLACE PACKAGE pkg_catalogo_especies AS
-    PROCEDURE prc_razas_por_especie(p_id_especie IN NUMBER, p_cursor OUT SYS_REFCURSOR); -- CUR #11
+    CURSOR cur_especies_registradas IS
+        SELECT id_especie, nombre FROM ESPECIE ORDER BY nombre; -- CUR #6 (Explícito)
+    CURSOR cur_razas_especie_exp(p_id_especie IN NUMBER) IS
+        SELECT id_raza, nombre FROM RAZA WHERE id_especie = p_id_especie ORDER BY nombre; -- CUR #7 (Explícito)
+    PROCEDURE prc_contar_especies(p_total OUT NUMBER);
+    PROCEDURE prc_contar_razas_especie(p_id_especie IN NUMBER, p_total OUT NUMBER);
+    PROCEDURE prc_razas_por_especie(p_id_especie IN NUMBER, p_cursor OUT SYS_REFCURSOR);
 END pkg_catalogo_especies;
 /
 CREATE OR REPLACE PACKAGE BODY pkg_catalogo_especies AS
+    PROCEDURE prc_contar_especies(p_total OUT NUMBER) IS
+        v_reg cur_especies_registradas%ROWTYPE;
+    BEGIN
+        p_total := 0;
+        OPEN cur_especies_registradas;
+        LOOP
+            FETCH cur_especies_registradas INTO v_reg;
+            EXIT WHEN cur_especies_registradas%NOTFOUND;
+            p_total := p_total + 1;
+        END LOOP;
+        CLOSE cur_especies_registradas;
+    END;
+
+    PROCEDURE prc_contar_razas_especie(p_id_especie IN NUMBER, p_total OUT NUMBER) IS
+        v_reg cur_razas_especie_exp%ROWTYPE;
+    BEGIN
+        p_total := 0;
+        OPEN cur_razas_especie_exp(p_id_especie);
+        LOOP
+            FETCH cur_razas_especie_exp INTO v_reg;
+            EXIT WHEN cur_razas_especie_exp%NOTFOUND;
+            p_total := p_total + 1;
+        END LOOP;
+        CLOSE cur_razas_especie_exp;
+    END;
+
     PROCEDURE prc_razas_por_especie(p_id_especie IN NUMBER, p_cursor OUT SYS_REFCURSOR) IS
     BEGIN
         OPEN p_cursor FOR SELECT id_raza, nombre FROM RAZA WHERE id_especie = p_id_especie ORDER BY nombre;
@@ -734,14 +853,46 @@ CREATE OR REPLACE PACKAGE BODY pkg_catalogo_especies AS
 END pkg_catalogo_especies;
 /
 
--- PKG #5: pkg_mascotas (Incluye CUR #3 y CUR #15)
+-- PKG #5: pkg_mascotas (Incluye CUR #8 y CUR #9 explícitos + SYS_REFCURSOR Python)
 CREATE OR REPLACE PACKAGE pkg_mascotas AS
     CURSOR cur_recordatorio_vacunacion IS
-        SELECT id_mascota, nombre FROM MASCOTA WHERE activo = 1; -- CUR #15
-    PROCEDURE prc_mascotas_por_propietario(p_id_prop IN NUMBER, p_cursor OUT SYS_REFCURSOR); -- CUR #3
+        SELECT id_mascota, nombre, id_propietario FROM MASCOTA WHERE activo = 1; -- CUR #8 (Explícito)
+    CURSOR cur_mascotas_senior IS
+        SELECT id_mascota, nombre, fecha_nacimiento
+        FROM MASCOTA
+        WHERE activo = 1 AND MONTHS_BETWEEN(SYSDATE, fecha_nacimiento) >= 84; -- CUR #9 (Explícito)
+    PROCEDURE prc_procesar_recordatorios(p_total OUT NUMBER);
+    PROCEDURE prc_revisar_mascotas_senior(p_total OUT NUMBER);
+    PROCEDURE prc_mascotas_por_propietario(p_id_prop IN NUMBER, p_cursor OUT SYS_REFCURSOR);
 END pkg_mascotas;
 /
 CREATE OR REPLACE PACKAGE BODY pkg_mascotas AS
+    PROCEDURE prc_procesar_recordatorios(p_total OUT NUMBER) IS
+        v_reg cur_recordatorio_vacunacion%ROWTYPE;
+    BEGIN
+        p_total := 0;
+        OPEN cur_recordatorio_vacunacion;
+        LOOP
+            FETCH cur_recordatorio_vacunacion INTO v_reg;
+            EXIT WHEN cur_recordatorio_vacunacion%NOTFOUND;
+            p_total := p_total + 1;
+        END LOOP;
+        CLOSE cur_recordatorio_vacunacion;
+    END;
+
+    PROCEDURE prc_revisar_mascotas_senior(p_total OUT NUMBER) IS
+        v_reg cur_mascotas_senior%ROWTYPE;
+    BEGIN
+        p_total := 0;
+        OPEN cur_mascotas_senior;
+        LOOP
+            FETCH cur_mascotas_senior INTO v_reg;
+            EXIT WHEN cur_mascotas_senior%NOTFOUND;
+            p_total := p_total + 1;
+        END LOOP;
+        CLOSE cur_mascotas_senior;
+    END;
+
     PROCEDURE prc_mascotas_por_propietario(p_id_prop IN NUMBER, p_cursor OUT SYS_REFCURSOR) IS
     BEGIN
         OPEN p_cursor FOR SELECT * FROM MASCOTA WHERE id_propietario = p_id_prop AND activo = 1;
@@ -749,13 +900,32 @@ CREATE OR REPLACE PACKAGE BODY pkg_mascotas AS
 END pkg_mascotas;
 /
 
--- PKG #6: pkg_veterinarios (Incluye CUR #12 y CUR #13)
+-- PKG #6: pkg_veterinarios (Incluye CUR #10 explícito + SYS_REFCURSOR Python)
 CREATE OR REPLACE PACKAGE pkg_veterinarios AS
-    PROCEDURE prc_veterinarios_activos(p_cursor OUT SYS_REFCURSOR); -- CUR #12
-    PROCEDURE prc_proveedores_activos(p_cursor OUT SYS_REFCURSOR);  -- CUR #13
+    CURSOR cur_veterinarios_especialidad IS
+        SELECT id_veterinario, nombre_completo, especialidad
+        FROM VETERINARIO
+        WHERE activo = 1
+        ORDER BY nombre_completo; -- CUR #10 (Explícito)
+    PROCEDURE prc_contar_veterinarios_activos(p_total OUT NUMBER);
+    PROCEDURE prc_veterinarios_activos(p_cursor OUT SYS_REFCURSOR);
+    PROCEDURE prc_proveedores_activos(p_cursor OUT SYS_REFCURSOR);
 END pkg_veterinarios;
 /
 CREATE OR REPLACE PACKAGE BODY pkg_veterinarios AS
+    PROCEDURE prc_contar_veterinarios_activos(p_total OUT NUMBER) IS
+        v_reg cur_veterinarios_especialidad%ROWTYPE;
+    BEGIN
+        p_total := 0;
+        OPEN cur_veterinarios_especialidad;
+        LOOP
+            FETCH cur_veterinarios_especialidad INTO v_reg;
+            EXIT WHEN cur_veterinarios_especialidad%NOTFOUND;
+            p_total := p_total + 1;
+        END LOOP;
+        CLOSE cur_veterinarios_especialidad;
+    END;
+
     PROCEDURE prc_veterinarios_activos(p_cursor OUT SYS_REFCURSOR) IS
     BEGIN
         OPEN p_cursor FOR SELECT * FROM VETERINARIO WHERE activo = 1 ORDER BY nombre_completo;
@@ -767,13 +937,31 @@ CREATE OR REPLACE PACKAGE BODY pkg_veterinarios AS
 END pkg_veterinarios;
 /
 
--- PKG #7: pkg_agenda_citas (Incluye CUR #5 y CUR #6)
+-- PKG #7: pkg_agenda_citas (Incluye CUR #11 explícito + SYS_REFCURSOR Python)
 CREATE OR REPLACE PACKAGE pkg_agenda_citas AS
-    PROCEDURE prc_citas_del_dia(p_fecha IN DATE, p_cursor OUT SYS_REFCURSOR); -- CUR #5
-    PROCEDURE prc_citas_por_veterinario(p_id_vet IN NUMBER, p_cursor OUT SYS_REFCURSOR); -- CUR #6
+    CURSOR cur_citas_pendientes_hoy IS
+        SELECT id_cita, id_mascota, id_veterinario, fecha_hora
+        FROM CITA
+        WHERE TRUNC(fecha_hora) = TRUNC(SYSDATE) AND estado = 'Programada'; -- CUR #11 (Explícito)
+    PROCEDURE prc_contar_citas_pendientes_hoy(p_total OUT NUMBER);
+    PROCEDURE prc_citas_del_dia(p_fecha IN DATE, p_cursor OUT SYS_REFCURSOR);
+    PROCEDURE prc_citas_por_veterinario(p_id_vet IN NUMBER, p_cursor OUT SYS_REFCURSOR);
 END pkg_agenda_citas;
 /
 CREATE OR REPLACE PACKAGE BODY pkg_agenda_citas AS
+    PROCEDURE prc_contar_citas_pendientes_hoy(p_total OUT NUMBER) IS
+        v_reg cur_citas_pendientes_hoy%ROWTYPE;
+    BEGIN
+        p_total := 0;
+        OPEN cur_citas_pendientes_hoy;
+        LOOP
+            FETCH cur_citas_pendientes_hoy INTO v_reg;
+            EXIT WHEN cur_citas_pendientes_hoy%NOTFOUND;
+            p_total := p_total + 1;
+        END LOOP;
+        CLOSE cur_citas_pendientes_hoy;
+    END;
+
     PROCEDURE prc_citas_del_dia(p_fecha IN DATE, p_cursor OUT SYS_REFCURSOR) IS
     BEGIN
         OPEN p_cursor FOR SELECT * FROM vw_agenda_citas_diaria WHERE TRUNC(fecha_hora) = TRUNC(p_fecha);
@@ -785,12 +973,31 @@ CREATE OR REPLACE PACKAGE BODY pkg_agenda_citas AS
 END pkg_agenda_citas;
 /
 
--- PKG #8: pkg_clinica_consultas (Incluye CUR #4)
+-- PKG #8: pkg_clinica_consultas (Incluye CUR #12 explícito + SYS_REFCURSOR Python)
 CREATE OR REPLACE PACKAGE pkg_clinica_consultas AS
-    PROCEDURE prc_historial_mascota(p_id_mascota IN NUMBER, p_cursor OUT SYS_REFCURSOR); -- CUR #4
+    CURSOR cur_consultas_mascota_exp(p_id_mascota IN NUMBER) IS
+        SELECT id_consulta, fecha_consulta, diagnostico
+        FROM CONSULTA
+        WHERE id_mascota = p_id_mascota
+        ORDER BY fecha_consulta DESC; -- CUR #12 (Explícito)
+    PROCEDURE prc_contar_consultas_mascota(p_id_mascota IN NUMBER, p_total OUT NUMBER);
+    PROCEDURE prc_historial_mascota(p_id_mascota IN NUMBER, p_cursor OUT SYS_REFCURSOR);
 END pkg_clinica_consultas;
 /
 CREATE OR REPLACE PACKAGE BODY pkg_clinica_consultas AS
+    PROCEDURE prc_contar_consultas_mascota(p_id_mascota IN NUMBER, p_total OUT NUMBER) IS
+        v_reg cur_consultas_mascota_exp%ROWTYPE;
+    BEGIN
+        p_total := 0;
+        OPEN cur_consultas_mascota_exp(p_id_mascota);
+        LOOP
+            FETCH cur_consultas_mascota_exp INTO v_reg;
+            EXIT WHEN cur_consultas_mascota_exp%NOTFOUND;
+            p_total := p_total + 1;
+        END LOOP;
+        CLOSE cur_consultas_mascota_exp;
+    END;
+
     PROCEDURE prc_historial_mascota(p_id_mascota IN NUMBER, p_cursor OUT SYS_REFCURSOR) IS
     BEGIN
         OPEN p_cursor FOR SELECT * FROM vw_historial_clinico WHERE id_mascota = p_id_mascota;
@@ -798,12 +1005,31 @@ CREATE OR REPLACE PACKAGE BODY pkg_clinica_consultas AS
 END pkg_clinica_consultas;
 /
 
--- PKG #9: pkg_servicios_clinicos (Incluye CUR #7)
+-- PKG #9: pkg_servicios_clinicos (Incluye CUR #13 explícito + SYS_REFCURSOR Python)
 CREATE OR REPLACE PACKAGE pkg_servicios_clinicos AS
-    PROCEDURE prc_catalogo_servicios(p_cursor OUT SYS_REFCURSOR); -- CUR #7
+    CURSOR cur_servicios_activos IS
+        SELECT id_servicio, nombre, precio_base
+        FROM SERVICIO
+        WHERE activo = 1
+        ORDER BY nombre; -- CUR #13 (Explícito)
+    PROCEDURE prc_contar_servicios_activos(p_total OUT NUMBER);
+    PROCEDURE prc_catalogo_servicios(p_cursor OUT SYS_REFCURSOR);
 END pkg_servicios_clinicos;
 /
 CREATE OR REPLACE PACKAGE BODY pkg_servicios_clinicos AS
+    PROCEDURE prc_contar_servicios_activos(p_total OUT NUMBER) IS
+        v_reg cur_servicios_activos%ROWTYPE;
+    BEGIN
+        p_total := 0;
+        OPEN cur_servicios_activos;
+        LOOP
+            FETCH cur_servicios_activos INTO v_reg;
+            EXIT WHEN cur_servicios_activos%NOTFOUND;
+            p_total := p_total + 1;
+        END LOOP;
+        CLOSE cur_servicios_activos;
+    END;
+
     PROCEDURE prc_catalogo_servicios(p_cursor OUT SYS_REFCURSOR) IS
     BEGIN
         OPEN p_cursor FOR SELECT * FROM SERVICIO WHERE activo = 1 ORDER BY nombre;
@@ -811,15 +1037,51 @@ CREATE OR REPLACE PACKAGE BODY pkg_servicios_clinicos AS
 END pkg_servicios_clinicos;
 /
 
--- PKG #10: pkg_facturacion (Incluye CUR #9, CUR #10 y CUR #14)
+-- PKG #10: pkg_facturacion (Incluye CUR #14 y CUR #15 explícitos + SYS_REFCURSOR Python)
 CREATE OR REPLACE PACKAGE pkg_facturacion AS
     CURSOR cur_resumen_mensual_ventas IS
-        SELECT metodo_pago, SUM(total) AS total_metodo FROM FACTURA WHERE estado = 'Pagada' GROUP BY metodo_pago; -- CUR #14
-    PROCEDURE prc_detalles_de_factura(p_id_factura IN NUMBER, p_cursor OUT SYS_REFCURSOR); -- CUR #9
-    PROCEDURE prc_facturas_por_propietario(p_id_prop IN NUMBER, p_cursor OUT SYS_REFCURSOR); -- CUR #10
+        SELECT metodo_pago, SUM(total) AS total_metodo
+        FROM FACTURA
+        WHERE estado = 'Pagada'
+        GROUP BY metodo_pago; -- CUR #14 (Explícito)
+    CURSOR cur_facturas_pendientes IS
+        SELECT id_factura, id_propietario, total
+        FROM FACTURA
+        WHERE estado = 'Pendiente'
+        ORDER BY fecha_emision; -- CUR #15 (Explícito)
+    PROCEDURE prc_calcular_resumen_ventas(p_monto_total OUT NUMBER);
+    PROCEDURE prc_contar_facturas_pendientes(p_total OUT NUMBER);
+    PROCEDURE prc_detalles_de_factura(p_id_factura IN NUMBER, p_cursor OUT SYS_REFCURSOR);
+    PROCEDURE prc_facturas_por_propietario(p_id_prop IN NUMBER, p_cursor OUT SYS_REFCURSOR);
 END pkg_facturacion;
 /
 CREATE OR REPLACE PACKAGE BODY pkg_facturacion AS
+    PROCEDURE prc_calcular_resumen_ventas(p_monto_total OUT NUMBER) IS
+        v_reg cur_resumen_mensual_ventas%ROWTYPE;
+    BEGIN
+        p_monto_total := 0;
+        OPEN cur_resumen_mensual_ventas;
+        LOOP
+            FETCH cur_resumen_mensual_ventas INTO v_reg;
+            EXIT WHEN cur_resumen_mensual_ventas%NOTFOUND;
+            p_monto_total := p_monto_total + NVL(v_reg.total_metodo, 0);
+        END LOOP;
+        CLOSE cur_resumen_mensual_ventas;
+    END;
+
+    PROCEDURE prc_contar_facturas_pendientes(p_total OUT NUMBER) IS
+        v_reg cur_facturas_pendientes%ROWTYPE;
+    BEGIN
+        p_total := 0;
+        OPEN cur_facturas_pendientes;
+        LOOP
+            FETCH cur_facturas_pendientes INTO v_reg;
+            EXIT WHEN cur_facturas_pendientes%NOTFOUND;
+            p_total := p_total + 1;
+        END LOOP;
+        CLOSE cur_facturas_pendientes;
+    END;
+
     PROCEDURE prc_detalles_de_factura(p_id_factura IN NUMBER, p_cursor OUT SYS_REFCURSOR) IS
     BEGIN
         OPEN p_cursor FOR SELECT * FROM DETALLE_FACTURA WHERE id_factura = p_id_factura;
@@ -896,68 +1158,5 @@ BEFORE DELETE ON PROPIETARIO
 FOR EACH ROW
 BEGIN
     RAISE_APPLICATION_ERROR(-20015, 'Operación denegada: utilice sp_inactivar_propietario para baja lógica.');
-END;
-/
-
--- =============================================================================
--- UNIVERSIDAD FIDÉLITAS - SC-504 LENGUAJES DE BASE DE DATOS
--- CLÍNICA VETERINARIA "HUELLAS DEL VALLE" (SANTO DOMINGO DE HEREDIA)
--- SECCIÓN 7: CARGA DE DATOS SEMILLA MEDIANTE PROCEDIMIENTOS ALMACENADOS
--- =============================================================================
-DECLARE
-    v_id_prop1 NUMBER;
-    v_id_prop2 NUMBER;
-    v_id_masc1 NUMBER;
-    v_id_masc2 NUMBER;
-    v_id_cita1 NUMBER;
-    v_id_cons1 NUMBER;
-    v_id_fact1 NUMBER;
-BEGIN
-    -- 1. Especies y Razas (SP #11 y SP #13)
-    sp_insertar_especie('Canino', 'Perros domésticos de todas las tallas');
-    sp_insertar_especie('Felino', 'Gatos domésticos');
-    sp_insertar_especie('Exótico', 'Conejos, aves y pequeños mamíferos');
-
-    sp_insertar_raza(1, 'Golden Retriever');
-    sp_insertar_raza(1, 'Pastor Alemán');
-    sp_insertar_raza(1, 'French Poodle');
-    sp_insertar_raza(2, 'Siamés');
-    sp_insertar_raza(2, 'Persa');
-
-    -- 2. Veterinarios y Usuarios del Sistema (SP #15 y SP #25)
-    sp_insertar_veterinario('CMV-1045', 'Dra. Valeria Solís Méndez', 'Medicina Interna', '8844-1122');
-    sp_insertar_veterinario('CMV-1189', 'Dr. Esteban Rojas Vargas', 'Cirugía General', '8855-3344');
-    sp_insertar_veterinario('CMV-1302', 'Dra. Sofía Calderón Mora', 'Dermatología', '8866-5566');
-
-    sp_crear_usuario_sistema('admin.huellas', 'e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855', 'Administrador', NULL);
-    sp_crear_usuario_sistema('vsolis', '8c6976e5b5410415bde908bd4dee15dfb167a9c873fc4bb8a81f6f2ab448a918', 'Veterinario', 1);
-    sp_crear_usuario_sistema('recepcion1', '240be518fabd2724ddb6f04eeb1da5967448d7e831c08c8fa822809f74c720a9', 'Recepcionista', NULL);
-
-    -- 3. Propietarios y Mascotas (SP #5 y SP #8)
-    sp_insertar_propietario('4-0231-0891', 'Carlos Alberto Jiménez Chaves', '8711-2233', 'cjimenez@correo.cr', 'Santo Domingo de Heredia, 200m Norte del Parque', v_id_prop1);
-    sp_insertar_propietario('1-1452-0774', 'María Fernanda Brenes Salas', '8922-4455', 'mfbrenes@correo.cr', 'San Vicente de Santo Domingo, Heredia', v_id_prop2);
-
-    sp_insertar_mascota(v_id_prop1, 1, 'Max', 'M', TO_DATE('2022-05-14', 'YYYY-MM-DD'), 28.50, v_id_masc1);
-    sp_insertar_mascota(v_id_prop2, 4, 'Luna', 'H', TO_DATE('2023-09-20', 'YYYY-MM-DD'), 4.20, v_id_masc2);
-
-    -- 4. Servicios Clínicos, Proveedores y Productos (SP #19, SP #21 y SP #23)
-    sp_insertar_servicio('SRV-CON-01', 'Consulta Médica General Veterinaria', 18000);
-    sp_insertar_servicio('SRV-VAC-01', 'Vacunación Múltiple Anual', 15000);
-    sp_insertar_servicio('SRV-DES-01', 'Desparasitación Interna y Externa', 12000);
-
-    sp_insertar_proveedor('3-101-554433', 'Distribuidora Veterinaria del Valle S.A.', '2244-8899', 'ventas@vetvalle.co.cr');
-    sp_insertar_proveedor('3-101-778899', 'Laboratorios Farmavet Costa Rica', '2260-1100', 'pedidos@farmavet.cr');
-
-    sp_insertar_producto(1, 'MED-ANT-001', 'Amoxicilina Veterinaria 250mg', 8500, 40, 10);
-    sp_insertar_producto(1, 'MED- antip-02', 'Pipeta Antipulgas Canina Grande', 11500, 25, 5);
-    sp_insertar_producto(2, 'ALI-VET-003', 'Alimento Renal Terapéutico 3kg', 24500, 4, 5);
-
-    -- 5. Cita, Consulta y Factura con IVA 13% y Descuento de Stock (SP #1, SP #2, SP #3 y SP #4)
-    sp_registrar_cita(v_id_masc1, 1, TO_TIMESTAMP('2026-11-05 09:00:00', 'YYYY-MM-DD HH24:MI:SS'), 'Control anual y vacunación', v_id_cita1);
-    sp_registrar_consulta(v_id_cita1, 'Paciente activo, apetito normal', 'Sano - Control preventivo', 'Se aplica vacuna anual y antipulgas', 28.90, v_id_cons1);
-
-    sp_generar_factura(v_id_prop1, v_id_cons1, 'SINPE', v_id_fact1);
-    sp_agregar_linea_factura(v_id_fact1, 1, NULL, 1);
-    sp_agregar_linea_factura(v_id_fact1, NULL, 2, 1);
 END;
 /
